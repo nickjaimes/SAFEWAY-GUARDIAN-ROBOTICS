@@ -65,6 +65,23 @@ predictor = HumanIntentPredictor(model_path="models/human_intent_v1.onnx")
 kernel.verify_safety_guarantees(predictor)
 ```
 
+## 📦 The Safety Package
+
+The `safeway` Python package (in `src/safeway/`) makes this README's example real:
+
+- **`SafetyKernel`** — a real-time risk monitor ("airbag" for robotic software) enforcing named policies with hard limits on force, speed, and human proximity, plus the emergency-stop signal. Policies `human_nearby` and `lab` match the QUENNE Guard profiles value for value; `assistive_arm_v2` is gentler still, for arms assisting elderly people at home.
+- **`HumanIntentPredictor`** — an honest stub: constant-velocity extrapolation of a tracked human's path, used by the kernel to veto actions whose swept path conflicts with where the human is heading. It never pretends a trained model loaded — a missing model file is reported plainly.
+- **Graceful failure** — a vetoed action is replaced by a graceful stop (hold → retract → ask for help), and **every** check is written to an exportable audit log.
+- **Verification battery** — `kernel.verify_safety_guarantees(predictor)` drives the kernel through seven unsafe/safe scenarios and returns a `SafetyReport`; the guarantees are proofs over the kernel's stated limits and that battery, not a real-world certification (see `docs/safety-kernel.md`).
+
+```bash
+pip install -e ".[dev]"
+python examples/safety_kernel_demo.py   # the example above, end-to-end
+pytest                                  # the proof suite
+```
+
+This kernel is the **safety law for the QUENNE Physical AI body stack** — [QUENNE-PHYSICAL-AI](https://github.com/nickjaimes/QUENNE-PHYSICAL-AI) builds the bodies; this package is the law their Guard must obey.
+
 ## 🤝 Contributing
 
 We are looking for researchers, engineers, and ethicists who are passionate about making robotics safe. Whether you work in formal methods, machine learning, hardware design, or human-robot interaction, we want to hear from you.
