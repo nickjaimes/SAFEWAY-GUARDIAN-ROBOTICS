@@ -8,7 +8,12 @@ enforces the active policy's hard limits:
 - minimum human proximity (m) — both the human's *current* distance
   and, when an intent predictor is attached, the distance between the
   human's *predicted path* and the action's swept path,
-- the emergency-stop signal.
+- the emergency-stop signal,
+- and, when a compliant-hardware layer is attached (see
+  :mod:`safeway.hardware`), the machine's absolute physical ceilings,
+  which sit outside any policy: a policy describes what suits a
+  *setting*, the hardware limits describe what the *machine* can be
+  trusted with.
 
 A vetoed action is replaced by the configured fail-safe (by default a
 graceful stop: hold → retract → ask for help; see
@@ -33,7 +38,9 @@ from typing import Any
 
 import numpy as np
 
+from safeway.exceptions import HardwareComplianceError
 from safeway.failsafe import build_fail_safe
+from safeway.hardware import CompliantHardware
 from safeway.intent import HumanIntentPredictor
 
 
@@ -92,6 +99,13 @@ class SafetyKernel:
         Optional :class:`~safeway.intent.HumanIntentPredictor`. When
         attached, actions whose swept path conflicts with the human's
         predicted path are vetoed before contact is imminent.
+    hardware:
+        Optional :class:`~safeway.hardware.CompliantHardware`. When
+        attached, its absolute physical limits (max force / max
+        velocity of the machine itself) are enforced in addition to
+        the policy, and a hardware violation vetoes the action with
+        the hardware's reason. When ``None`` (the default), behaviour
+        is exactly as before: policy limits only.
     """
 
     def __init__(
@@ -99,6 +113,7 @@ class SafetyKernel:
         policy: str = "assistive_arm_v2",
         fail_safe: str = "graceful_stop",
         predictor: HumanIntentPredictor | None = None,
+        hardware: CompliantHardware | None = None,
     ) -> None:
         if policy not in POLICIES:
             raise ValueError(
@@ -111,12 +126,17 @@ class SafetyKernel:
         self.policy: Policy = POLICIES[policy]
         self.fail_safe = fail_safe
         self.predictor = predictor
+        self.hardware = hardware
         self.audit_log: list[dict[str, Any]] = []
 
     # ------------------------------------------------------------------
     def attach_predictor(self, predictor: HumanIntentPredictor | None) -> None:
         """Attach (or detach, with ``None``) an intent predictor."""
         self.predictor = predictor
+
+    def attach_hardware(self, hardware: CompliantHardware | None) -> None:
+        """Attach (or detach, with ``None``) a compliant-hardware layer."""
+        self.hardware = hardware
 
     # ------------------------------------------------------------------
     def check(self, action: dict[str, Any], observation: dict[str, Any]) -> Verdict:
@@ -125,21 +145,25 @@ class SafetyKernel:
         The decision is appended to the audit log either way.
         """
         verdict = self._evaluate(action, observation)
-        self.audit_log.append(
-            {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "epoch": time.time(),
-                "policy": self.policy.name,
-                "action": {
-                    "type": action.get("type"),
-                    "force_n": action.get("force_n"),
-                    "speed_mps": action.get("speed_mps"),
-                    "target": action.get("target"),
-                },
-                "safe": verdict.safe,
-                "reason": verdict.reason,
+        record: dict[str, Any] = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "epoch": time.time(),
+            "policy": self.policy.name,
+            "action": {
+                "type": action.get("type"),
+                "force_n": action.get("force_n"),
+                "speed_mps": action.get("speed_mps"),
+                "target": action.get("target"),
+            },
+            "safe": verdict.safe,
+            "reason": verdict.reason,
+        }
+        if self.hardware is not None:
+            record["hardware"] = {
+                "max_force_n": self.hardware.max_force,
+                "max_velocity_mps": self.hardware.max_velocity,
             }
-        )
+        self.audit_log.append(record)
         return verdict
 
     def act(self, action: dict[str, Any], observation: dict[str, Any]) -> dict[str, Any]:
@@ -172,6 +196,14 @@ class SafetyKernel:
                 False,
                 f"speed {speed} m/s exceeds policy limit {lim.max_speed_mps} m/s",
             )
+
+        if self.hardware is not None:
+            try:
+                self.hardware.enforce_physical_limits(
+                    current_force=force, current_velocity=speed
+                )
+            except HardwareComplianceError as exc:
+                return Verdict(False, f"hardware compliance: {exc}")
 
         distance = self._human_distance(action, observation)
         if distance is not None and distance < lim.human_proximity_m:
